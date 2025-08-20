@@ -1,0 +1,671 @@
+---
+# Namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: selenium-grid
+  labels:
+    app: selenium-grid
+
+---
+# ConfigMap for shared configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: selenium-grid-config
+  namespace: selenium-grid
+data:
+  SE_SESSION_REQUEST_TIMEOUT: "300"
+  SE_SESSION_RETRY_INTERVAL: "15"
+  SE_NODE_SESSION_TIMEOUT: "300"
+  SE_NODE_MAX_SESSIONS: "5"
+  SE_LOG_LEVEL: "INFO"
+
+---
+# Event Bus Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: selenium-event-bus
+  namespace: selenium-grid
+  labels:
+    app: selenium-event-bus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: selenium-event-bus
+  template:
+    metadata:
+      labels:
+        app: selenium-event-bus
+    spec:
+      containers:
+      - name: event-bus
+        image: selenium/event-bus:4.15.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 4442
+          name: publish
+          protocol: TCP
+        - containerPort: 4443
+          name: subscribe
+          protocol: TCP
+        - containerPort: 5557
+          name: health
+          protocol: TCP
+        env:
+        - name: SE_EVENT_BUS_HOST
+          value: "0.0.0.0"
+        - name: SE_EVENT_BUS_PUBLISH_PORT
+          value: "4442"
+        - name: SE_EVENT_BUS_SUBSCRIBE_PORT
+          value: "4443"
+        - name: SE_OPTS
+          value: "--log-level INFO"
+        - name: JAVA_OPTS
+          value: "-Xmx256m"
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "250m"
+        livenessProbe:
+          httpGet:
+            path: /readyz
+            port: 5557
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 5557
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        volumeMounts:
+        - name: tmp-volume
+          mountPath: /tmp
+      volumes:
+      - name: tmp-volume
+        emptyDir: {}
+
+---
+# Event Bus Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: selenium-event-bus
+  namespace: selenium-grid
+  labels:
+    app: selenium-event-bus
+spec:
+  type: ClusterIP
+  selector:
+    app: selenium-event-bus
+  ports:
+  - port: 4442
+    targetPort: 4442
+    name: publish
+    protocol: TCP
+  - port: 4443
+    targetPort: 4443
+    name: subscribe
+    protocol: TCP
+  - port: 5557
+    targetPort: 5557
+    name: health
+    protocol: TCP
+
+---
+# Session Map Deployment (Redis-backed or In-Memory)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: selenium-sessions
+  namespace: selenium-grid
+  labels:
+    app: selenium-sessions
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: selenium-sessions
+  template:
+    metadata:
+      labels:
+        app: selenium-sessions
+    spec:
+      containers:
+      - name: sessions
+        image: selenium/sessions:4.15.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5556
+          name: web
+          protocol: TCP
+        env:
+        - name: SE_EVENT_BUS_HOST
+          value: "selenium-event-bus"
+        - name: SE_EVENT_BUS_PUBLISH_PORT
+          value: "4442"
+        - name: SE_EVENT_BUS_SUBSCRIBE_PORT
+          value: "4443"
+        - name: SE_SESSIONS_MAP_HOST
+          value: "0.0.0.0"
+        - name: SE_SESSIONS_MAP_PORT
+          value: "5556"
+        - name: SE_OPTS
+          value: "--log-level INFO"
+        - name: JAVA_OPTS
+          value: "-Xmx256m"
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "250m"
+        livenessProbe:
+          httpGet:
+            path: /readyz
+            port: 5556
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 5556
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        volumeMounts:
+        - name: data-volume
+          mountPath: /data
+      volumes:
+      - name: data-volume
+        emptyDir: {}
+
+---
+# Session Map Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: selenium-sessions
+  namespace: selenium-grid
+  labels:
+    app: selenium-sessions
+spec:
+  type: ClusterIP
+  selector:
+    app: selenium-sessions
+  ports:
+  - port: 5556
+    targetPort: 5556
+    name: web
+    protocol: TCP
+
+---
+# Session Queue Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: selenium-session-queue
+  namespace: selenium-grid
+  labels:
+    app: selenium-session-queue
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: selenium-session-queue
+  template:
+    metadata:
+      labels:
+        app: selenium-session-queue
+    spec:
+      containers:
+      - name: session-queue
+        image: selenium/session-queue:4.15.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5559
+          name: web
+          protocol: TCP
+        env:
+        - name: SE_EVENT_BUS_HOST
+          value: "selenium-event-bus"
+        - name: SE_EVENT_BUS_PUBLISH_PORT
+          value: "4442"
+        - name: SE_EVENT_BUS_SUBSCRIBE_PORT
+          value: "4443"
+        - name: SE_SESSION_QUEUE_HOST
+          value: "0.0.0.0"
+        - name: SE_SESSION_QUEUE_PORT
+          value: "5559"
+        - name: SE_SESSION_REQUEST_TIMEOUT
+          value: "300"
+        - name: SE_SESSION_RETRY_INTERVAL
+          value: "15"
+        - name: SE_OPTS
+          value: "--log-level INFO"
+        - name: JAVA_OPTS
+          value: "-Xmx256m"
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "250m"
+        livenessProbe:
+          httpGet:
+            path: /readyz
+            port: 5559
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 5559
+          initialDelaySeconds: 10
+          periodSeconds: 5
+
+---
+# Session Queue Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: selenium-session-queue
+  namespace: selenium-grid
+  labels:
+    app: selenium-session-queue
+spec:
+  type: ClusterIP
+  selector:
+    app: selenium-session-queue
+  ports:
+  - port: 5559
+    targetPort: 5559
+    name: web
+    protocol: TCP
+
+---
+# Distributor Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: selenium-distributor
+  namespace: selenium-grid
+  labels:
+    app: selenium-distributor
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: selenium-distributor
+  template:
+    metadata:
+      labels:
+        app: selenium-distributor
+    spec:
+      containers:
+      - name: distributor
+        image: selenium/distributor:4.15.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5553
+          name: web
+          protocol: TCP
+        env:
+        - name: SE_EVENT_BUS_HOST
+          value: "selenium-event-bus"
+        - name: SE_EVENT_BUS_PUBLISH_PORT
+          value: "4442"
+        - name: SE_EVENT_BUS_SUBSCRIBE_PORT
+          value: "4443"
+        - name: SE_SESSIONS_MAP_HOST
+          value: "selenium-sessions"
+        - name: SE_SESSIONS_MAP_PORT
+          value: "5556"
+        - name: SE_SESSION_QUEUE_HOST
+          value: "selenium-session-queue"
+        - name: SE_SESSION_QUEUE_PORT
+          value: "5559"
+        - name: SE_DISTRIBUTOR_HOST
+          value: "0.0.0.0"
+        - name: SE_DISTRIBUTOR_PORT
+          value: "5553"
+        - name: JAVA_OPTS
+          value: "-Xmx512m"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "200m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /readyz
+            port: 5553
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 5553
+          initialDelaySeconds: 10
+          periodSeconds: 5
+
+---
+# Distributor Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: selenium-distributor
+  namespace: selenium-grid
+  labels:
+    app: selenium-distributor
+spec:
+  type: ClusterIP
+  selector:
+    app: selenium-distributor
+  ports:
+  - port: 5553
+    targetPort: 5553
+    name: web
+    protocol: TCP
+
+---
+# Router Deployment (Main Entry Point)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: selenium-router
+  namespace: selenium-grid
+  labels:
+    app: selenium-router
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: selenium-router
+  template:
+    metadata:
+      labels:
+        app: selenium-router
+    spec:
+      containers:
+      - name: router
+        image: selenium/router:4.15.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 4444
+          name: web
+          protocol: TCP
+        env:
+        - name: SE_DISTRIBUTOR_HOST
+          value: "selenium-distributor"
+        - name: SE_DISTRIBUTOR_PORT
+          value: "5553"
+        - name: SE_SESSIONS_MAP_HOST
+          value: "selenium-sessions"
+        - name: SE_SESSIONS_MAP_PORT
+          value: "5556"
+        - name: SE_SESSION_QUEUE_HOST
+          value: "selenium-session-queue"
+        - name: SE_SESSION_QUEUE_PORT
+          value: "5559"
+        - name: SE_ROUTER_HOST
+          value: "0.0.0.0"
+        - name: SE_ROUTER_PORT
+          value: "4444"
+        - name: SE_OPTS
+          value: "--log-level INFO"
+        - name: JAVA_OPTS
+          value: "-Xmx512m"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "200m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /readyz
+            port: 4444
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 4444
+          initialDelaySeconds: 15
+          periodSeconds: 5
+
+---
+# Router Service (Internal)
+apiVersion: v1
+kind: Service
+metadata:
+  name: selenium-router
+  namespace: selenium-grid
+  labels:
+    app: selenium-router
+spec:
+  type: ClusterIP
+  selector:
+    app: selenium-router
+  ports:
+  - port: 4444
+    targetPort: 4444
+    name: web
+    protocol: TCP
+
+---
+# Router NodePort Service (External Access)
+apiVersion: v1
+kind: Service
+metadata:
+  name: selenium-router-nodeport
+  namespace: selenium-grid
+  labels:
+    app: selenium-router
+spec:
+  type: NodePort
+  selector:
+    app: selenium-router
+  ports:
+  - port: 4444
+    targetPort: 4444
+    nodePort: 31861
+    name: web
+    protocol: TCP
+
+---
+# Event Bus NodePort Service (For External Nodes)
+apiVersion: v1
+kind: Service
+metadata:
+  name: selenium-event-bus-publish-nodeport
+  namespace: selenium-grid
+  labels:
+    app: selenium-event-bus
+spec:
+  type: NodePort
+  selector:
+    app: selenium-event-bus
+  ports:
+  - port: 4442
+    targetPort: 4442
+    nodePort: 31862
+    name: publish
+    protocol: TCP
+
+---
+# Event Bus Subscribe NodePort Service (For External Nodes)
+apiVersion: v1
+kind: Service
+metadata:
+  name: selenium-event-bus-subscribe-nodeport
+  namespace: selenium-grid
+  labels:
+    app: selenium-event-bus
+spec:
+  type: NodePort
+  selector:
+    app: selenium-event-bus
+  ports:
+  - port: 4443
+    targetPort: 4443
+    nodePort: 31863
+    name: subscribe
+    protocol: TCP
+
+---
+# Chrome Node Deployment (Optional - Container Node Example)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: selenium-node-chrome
+  namespace: selenium-grid
+  labels:
+    app: selenium-node-chrome
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: selenium-node-chrome
+  template:
+    metadata:
+      labels:
+        app: selenium-node-chrome
+    spec:
+      containers:
+      - name: selenium-node-chrome
+        image: selenium/node-chrome:4.15.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5555
+          protocol: TCP
+        env:
+        - name: SE_EVENT_BUS_HOST
+          value: "selenium-event-bus"
+        - name: SE_EVENT_BUS_PUBLISH_PORT
+          value: "4442"
+        - name: SE_EVENT_BUS_SUBSCRIBE_PORT
+          value: "4443"
+        - name: SE_NODE_HOST
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        - name: SE_NODE_PORT
+          value: "5555"
+        - name: SE_NODE_MAX_SESSIONS
+          value: "3"
+        - name: SE_NODE_SESSION_TIMEOUT
+          value: "300"
+        - name: SE_OPTS
+          value: "--log-level INFO"
+        - name: SE_VNC_NO_PASSWORD
+          value: "1"
+        - name: SE_SCREEN_WIDTH
+          value: "1920"
+        - name: SE_SCREEN_HEIGHT
+          value: "1080"
+        - name: JAVA_OPTS
+          value: "-Xmx512m"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1"
+        volumeMounts:
+        - name: dev-shm
+          mountPath: /dev/shm
+        - name: tmp-volume
+          mountPath: /tmp
+      volumes:
+      - name: dev-shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 2Gi
+      - name: tmp-volume
+        emptyDir: {}
+
+---
+# Firefox Node Deployment (Optional)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: selenium-node-firefox
+  namespace: selenium-grid
+  labels:
+    app: selenium-node-firefox
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: selenium-node-firefox
+  template:
+    metadata:
+      labels:
+        app: selenium-node-firefox
+    spec:
+      containers:
+      - name: selenium-node-firefox
+        image: selenium/node-firefox:4.15.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5555
+          protocol: TCP
+        env:
+        - name: SE_EVENT_BUS_HOST
+          value: "selenium-event-bus"
+        - name: SE_EVENT_BUS_PUBLISH_PORT
+          value: "4442"
+        - name: SE_EVENT_BUS_SUBSCRIBE_PORT
+          value: "4443"
+        - name: SE_NODE_HOST
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        - name: SE_NODE_PORT
+          value: "5555"
+        - name: SE_NODE_MAX_SESSIONS
+          value: "3"
+        - name: SE_NODE_SESSION_TIMEOUT
+          value: "300"
+        - name: SE_OPTS
+          value: "--log-level INFO"
+        - name: SE_VNC_NO_PASSWORD
+          value: "1"
+        - name: SE_SCREEN_WIDTH
+          value: "1920"
+        - name: SE_SCREEN_HEIGHT
+          value: "1080"
+        - name: JAVA_OPTS
+          value: "-Xmx512m"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1"
+        volumeMounts:
+        - name: dev-shm
+          mountPath: /dev/shm
+        - name: tmp-volume
+          mountPath: /tmp
+      volumes:
+      - name: dev-shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 2Gi
+      - name: tmp-volume
+        emptyDir: {}
